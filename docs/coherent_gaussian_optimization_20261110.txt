@@ -1,0 +1,158 @@
+움직이는 핵 Gaussian-POL: 동일 수식 비용 최적화 (2026-11-10)
+===========================================================
+
+범위
+----
+coherent_gaussian/compare.py의 2026 two-state PEN Gaussian-POL adapter와
+공유 complex coherent TDVP의 중복 연산을 줄인다. 기존 EL/POL/QD, 실공간
+MCEF/PEN, positive-Lambda Gaussian, checkpoint, 결과 파일을 수정하지 않는다.
+원래 수식/근사/threshold/시간적분기는 그대로다. 별도 EL 유도 closure를
+새로 만든 것이 아니며, POL force/source/eigenchannel 의존성은 남는다.
+
+핵은 움직인다
+--------------
+각 궤적의 상태는 R, P, z[K], d[2,K], integrated_forces[2*nf]이다.
+  dR/dt = P/M
+  dP/dt = F_mean-field + F_CTMQC
+R,P와 Gaussian 변수가 같은 DOP853 integrator의 각 stage에서 함께 갱신된다.
+Hamiltonian과 dipole, force는 현재 R에서 다시 계산한다. 초기 핵 위치만
+보관하여 고정하는 방법이 아니다. experiment.py의 fixed-R quantum test는
+별도 문제이며 움직이는 핵 전파와 혼동하지 않는다.
+기존 real-space MCEF 자체가 고정핵 모델로 바뀐 것도 아니다.
+
+어떤 연산을 줄였는가
+--------------------
+1. 매 궤적/RHS마다 Pen 모델을 새로 생성하고 config 검사/BO 대각화를 하던
+   반복을 제거. 모델 파라미터는 한 번, h(R), dipole(R)는 매 RHS batch 계산.
+2. 변하지 않는 photon operator, Kronecker 상수는 한 번만 구성.
+3. 여러 궤적의 coherent-state/Fock recurrence를 batch 계산. 이미 계산한
+   계수는 metric 구성에서 이어 사용. prefix는 현재 RHS 안에서만 재사용.
+4. 동일 Schur 행렬의 두 번 eigensolve를 한 번으로 줄이고, 같은 norm/energy
+   rate의 반복 계산 제거. SVD, pseudoinverse threshold, regularization 유지.
+5. CTMQC의 기존 population threshold로 이미 정확히 0인 채널 쌍의 연산 생략.
+   새 threshold, 근사적 truncation, trajectory 제거, 밀도 mask는 추가하지 않음.
+6. 현재 ensemble의 평균/경계 등 pair-independent reduction을 한 번만 계산.
+7. scratch metric expansion은 block 단위로 제한. q grid를 새로 만들지 않음.
+
+finite-Fock native force를 무한-basis Gaussian force로 교체하지 않는다.
+기존 nf, K, vacuum width, energy 조건, accepted-step history reset 모두 유지.
+공유 core 개선은 fixed-R MCEF-local/real-PEN에도 적용되지만, 이번 움직이는
+핵 성능 측정의 대상은 two-state PEN이며 full-grid MCEF production이 아니다.
+
+최적화 도중 배제한 변경
+----------------------
+U^T (dV/dR) U의 대각원소를 einsum 대신 matmul 후 diagonal contraction으로
+계산하는 시도는 대수적으로 동일하나 합산 순서에 따른 ~1e-16 차이를 만들었다.
+10 fs 독립 전파에서 population 차이는 8.6e-6 이하였으나 최대 복소 상태 L2
+차이가 0.00609였으므로 strict audit을 통과시키지 않았다.
+이는 단순 공통 global phase 차이도 아니었다. 이 최적화는 제외하고 native
+einsum 합산 순서를 복원했다. 다차원 quantum-momentum dot도 기존과 같은
+contiguous reduction을 사용한다. 실패한 v1 receipt는 삭제하지 않는다.
+이 민감성은 기존 adaptive Gaussian dynamics의 수렴 검사가 계속 필요함을
+뜻한다. 속도 개선을 장시간 안정성/물리 정확도 해결로 보고하지 않는다.
+
+검증 방식
+---------
+baseline: git d23c8a7aba944241b2112a8fe7351376f8482188.
+optimization_audit.py가 그 commit의 core/models/compare를 격리 namespace로
+읽고, 현재 코드와 각각 독립 전파한다. git checkout/기존 데이터 변경 없음.
+비교 대상은 QD reference가 아니라 동일 수식의 최적화 전 구현이다.
+K=1/2/4/8에서 initial 및 mixed near-crossing 입력의 RHS를 비교한다.
+동일 seed, K, nf, mass, coupling, DSE, regularization, tolerance/max_step으로
+R/P, photon number, populations, energy, 복소 상태를 비교한다.
+old/new numerical data와 PNG/PDF, 실측 wall time은 별도 results에 기록한다.
+
+실측 결과 (로컬 CPU 1 thread, 2026-11-10)
+-----------------------------------------
+results/20261110/coherent_gaussian_optimization_v2/
+baseline d23c8a7, NA/on, DSE off, g=0.01, Ntraj=8, K=4, nf=8, 10 fs:
+  수정 전 118.8234 s -> 최적화 42.5165 s, 2.795배 (시간 64.2% 감소).
+  양쪽 RHS 12716회, accepted step 906개, history reset 3개로 동일.
+  저장된 전체 변수 배열은 bitwise identical. 복소 상태, R/P, photon number,
+  BO/Pol population, energy의 저장 시각 차이는 0.
+  핵의 최대 이동 0.36398736 a0, 최대 운동량 변화 30.74892528 a.u.
+  에너지 drift 7.179057e-4 Ha도 동일하다. 최적화가 물리 정확도를 개선한 것이
+  아니며 이 drift를 0으로 만들거나 결과에서 빼지 않았다.
+
+RHS 1회, Ntraj=16, nf=12, mixed near-crossing state, 20회 교차 측정 median:
+  K       전 (ms)    후 (ms)    속도비
+  1       17.829     5.804      3.072
+  2       18.641     6.293      2.962
+  4       19.240     6.838      2.814
+  8       20.801     8.188      2.540
+초기 상태에서도 2.77~3.15배. 모든 입력의 RHS 차이는 0이었다.
+이 수치는 서버 시간 예측이나 긴 전파의 보장 배율이 아니다.
+
+같은 장비의 기존 native POL RHS는 약 7 ms, EL 초기 RHS는 약 0.27 ms다.
+이것만으로 Gaussian이 POL보다 본질적으로 효율적이라는 결론은 내리지 않는다.
+native POL의 같은 식에도 operator/pair 최적화를 적용한 내부 kernel은
+약 1.9~2.6 ms이다. Gaussian의 추가 tangent 풀이 비용과 adaptive step 비용은
+남는다. EL보다 조금 비싸고 최적화된 POL보다 빠르다는 목표는 아직 미달이다.
+
+40 fs의 기존 RHS budget 문제를 이번 최적화로 해결했다고 주장하지 않는다.
+RHS당 비용을 낮추었을 뿐, budget/regularization/tolerance는 유지했다.
+
+회귀/출력 검증
+-------------
+test_gaussian*.py, test_coherent_gaussian*.py, test_pen_ctmqc*.py,
+test_pen_perspectives_2026.py: 합계 243개 통과 (54.873 s, 로컬).
+이 중 신규 same-equation 검사 10개. DSE on/off, NA/Rabi, nf=2/4/12/16,
+K=1/2/4/8, CT/Ehrenfest, density/corrected quantum momentum,
+intercept guard, history reset, scratch block 경계, 움직이는 핵의 EOM 포함.
+K=8, Ntraj=8, nf=12의 2 fs 추가 독립 전파도 저장된 전체 변수가 동일했다.
+이 추가 시험은 42.0932 s -> 13.9309 s, 3.022배였다.
+0.2 fs 실제 compare CLI에서 QD/EL/POL/Gaussian 모두 완료하고 자동 PNG/PDF
+및 accuracy_audit.json 생성까지 확인했다. sampling/물리 수렴 인증은 아니다.
+
+산출물
+------
+results/20261110/coherent_gaussian_optimization_v2/
+  rhs_benchmark.json, pilot_comparison.json, before/after_metrics.json,
+  before/after_states.npz, optimization_audit.png/pdf
+results/20261110/coherent_gaussian_optimization_K8_v1/
+  K=8의 동일 수식 2 fs 독립 전파/그림
+results/20261110/coherent_gaussian_optimized_cli_v1/
+  qd/, el/, pol/, gaussian/, plots/method_comparison.png/pdf
+results/20261110/coherent_gaussian_optimization_v1/
+  합산 순서 변경을 배제한 첫 실패 감사 기록 (보존, production으로 사용하지 않음)
+
+핵심 구현 위치
+-------------
+multi_component_exact_factorization/coherent_gaussian/ 아래:
+  core.py 52-180: 단일 Schur eigensolve, 현재 RHS geometry 재사용, rate 중복 제거
+  models.py 20-35, 87-101: 기존 analytic Gaussian matrix algebra 분리
+  fast.py 18-245: batch recurrence, sparse pair 연산, cached POL operator,
+                 moving-R Gaussian-POL RHS와 동일한 accepted-step reset
+  compare.py 138-179, 237-238: kernel 선택, config 기록, 기본 optimized 경로
+  benchmark.py 25-48, 104: 측정 kernel 선택
+  optimization_audit.py 29-231: git baseline, 교차 비용 측정, 독립 전파/그림
+  README.rst 121-175: 실행법과 fixed-R / moving-nucleus 구분
+tests/test_coherent_gaussian_fast.py 26-178: 신규 10개 회귀 검사
+
+서버 장시간 계산은 실행하지 않았다. 기존 결과/체크포인트를 삭제하거나
+덮어쓰지 않았고, 원격 push는 하지 않는다. 아래 커맨드는 서버 실행 준비용이다.
+
+실행
+----
+저장소 루트, 기존 MCEF 환경에서:
+
+  export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+  python -m unittest discover -s tests -p 'test_coherent_gaussian*.py' -b
+
+  python -m multi_component_exact_factorization.coherent_gaussian.compare \
+    --out results/20261110/coherent_server/ct_optimized10 \
+    --model nonadiabatic --resonance on --end-fs 10 --every-fs 0.5 \
+    --ntraj 8 --seed 2026 --nf 8 --nr 128 --dt 0.05 --K 4 \
+    --regularization 1e-5 --gaussian-kernel optimized
+
+기본 methods는 QD/EL/POL/Gaussian 전부다. Gaussian만 실행하려면
+--methods gaussian을 지정한다.
+
+재현용 전/후 비용 검사:
+  python -m multi_component_exact_factorization.coherent_gaussian.optimization_audit \
+    --out results/20261110/coherent_server/optimization_audit10 \
+    --end-fs 10 --every-fs 1
+
+legacy adapter를 선택하려면 --gaussian-kernel legacy. 공유 core의 중복 계산
+제거는 legacy에도 적용된다. 완전한 수정 전 baseline은 위 git audit으로 선택.
+모든 명령의 out은 새 디렉터리로 할 것. 자동 resume 기능을 새로 넣지 않았다.

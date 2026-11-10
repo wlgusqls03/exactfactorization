@@ -33,6 +33,8 @@ compare.py: 기존 Python EL/POL CTMQC와 QD, experimental Gaussian-projected PO
 benchmark.py: 동일 ensemble의 RHS 비용, 공통 시간구간 오차 및 품질 audit.
 render.py: conditional density/current, population, conservation/error PNG/PDF/MP4.
 derive_report.py: 수식 유도·증명 및 실행 receipt를 합친 한국어 PDF.
+fast.py: 수식을 유지한 움직이는 핵 Gaussian-POL의 최적화 kernel.
+optimization_audit.py: 수정 전 git commit과 RHS/독립 전파를 비교하는 개발용 검사.
 
 정확한 수학 및 한계는 ../../docs/coherent_gaussian_derivation_ko.pdf 참조.
 이 문서의 상대경로는 저장소 루트의 docs/ 아래를 뜻한다.
@@ -115,6 +117,60 @@ PEN의 native EL/POL/QD 비교부터 재현한다::
 bare S1 x vacuum이다. EL은 vacuum Wigner sampling이며 논문의 upper-CBO 준비와 다르다.
 소수 궤적은 성능/정합성 pilot이며 sampling 수렴 결과가 아니다.
 40 fs Gaussian CT 시도는 비용 폭증이 확인되어 아직 production으로 권하지 않는다.
+
+움직이는 핵 / 동일 수식 최적화 (2026-11-10)
+------------------------------------------
+
+experiment.py의 fixed-R 검증과 compare.py의 moving-nucleus 비교를 구별한다.
+compare.py는 각 궤적의 R과 P를 Gaussian z,d 및 힘 이력과 동시에 전파한다::
+
+  dR/dt = P/M
+  dP/dt = F_mean-field + F_CTMQC
+
+Hamiltonian, dipole, force, eigenchannels는 매 RHS의 현재 R에서 갱신된다.
+캐시하는 것은 변하지 않는 photon operator/모델 파라미터뿐이다. POL 결과
+파일이나 QD reference를 읽어서 움직이는 방식은 아니다. 다만 기존 POL의
+힘/source closure를 사용한다는 방법론적 의존성은 여전히 남는다.
+
+compare/benchmark CLI는 기본적으로 --gaussian-kernel optimized를 사용한다.
+기존 GaussianPOL Python class는 유지하며 --gaussian-kernel legacy로 기존
+per-trajectory 경로를 선택할 수 있다. 공유 core의 중복 eigensolve 제거는
+두 경로에 모두 적용된다. 최적화 전 전체 구현의 엄밀한 대조군은 아래
+optimization_audit가 git commit d23c8a7에서 별도 namespace로 로드한다.
+
+변경한 것은 모델 생성 반복, 불변 operator 생성, coherent/Fock 재귀 계산,
+중복 선형대수 및 정확히 0인 CT 채널 쌍의 불필요한 연산이다.
+새 cutoff/force/근사, q-grid, 핵 고정, Gaussian 수 감소, nf 감소는 없다.
+기존 threshold, intercept guard, shape regularization, 적분 tolerance,
+accepted-step history reset, energy 조건 유무는 그대로다.
+기존 EL/POL/QD 및 real-space MCEF의 native 엔진 파일은 수정하지 않는다.
+
+새 결과 폴더에 움직이는 핵 pilot을 실행한다. 기존과 동일하게 비교 PNG/PDF가
+자동 생성된다. 장시간 안정성 문제가 해결되었다는 뜻은 아니다::
+
+  export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+  python -m multi_component_exact_factorization.coherent_gaussian.compare \
+    --out results/20261110/coherent_server/ct_optimized10 \
+    --model nonadiabatic --resonance on --end-fs 10 --every-fs 0.5 \
+    --ntraj 8 --seed 2026 --nf 8 --nr 128 --dt 0.05 --K 4 \
+    --regularization 1e-5 --gaussian-kernel optimized
+
+수식 및 구현 회귀 검사::
+
+  python -m unittest discover -s tests -p 'test_coherent_gaussian*.py' -b
+
+수정 전/후 실제 10 fs 비용 및 상태 일치 검사 (두 번 독립 전파; 개발용)::
+
+  python -m multi_component_exact_factorization.coherent_gaussian.optimization_audit \
+    --out results/20261110/coherent_server/optimization_audit10 \
+    --end-fs 10 --every-fs 1
+
+git이 없거나 shallow clone에 baseline commit이 없으면 이 개발용 audit은
+실행할 수 없다. 정상 compare CLI에는 과거 git object가 필요하지 않다.
+audit 산출물: rhs_benchmark.json, before/after_metrics.json,
+before/after_summary.json, before/after_states.npz, pilot_comparison.json,
+optimization_audit.png/pdf. 이것은 QD 대비 정확도 평가가 아니라 같은 전파식의
+구현 일치 검사이다. 미세 시간 측정은 다른 CPU 계산 없이 단일 thread로 할 것.
 
 비용 측정::
 

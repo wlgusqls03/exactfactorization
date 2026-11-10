@@ -138,7 +138,9 @@ def save(root,name,rows,summary,**arrays):
 def run_comparison(out,*,model='nonadiabatic',resonance='on',end_fs=1.,every_fs=.25,
                    ntraj=16,seed=2026,nf=8,nr=128,dt=.05,K=4,g=.01,dse=False,
                    regularization=1e-4,methods=('qd','el','pol','gaussian'),algorithm='ctmqc',
-                   gaussian_max_step=.5,tail_tolerance=1e-6):
+                   gaussian_max_step=.5,tail_tolerance=1e-6,gaussian_kernel='optimized'):
+    if gaussian_kernel not in ('optimized', 'legacy'):
+        raise ValueError('Gaussian kernel must be optimized or legacy')
     out=Path(out)
     out.mkdir(parents=True,exist_ok=True)
     if (out/'config.json').exists():raise FileExistsError('Use fresh comparison directory')
@@ -146,7 +148,7 @@ def run_comparison(out,*,model='nonadiabatic',resonance='on',end_fs=1.,every_fs=
     config=dict(physics=asdict(c),ntraj=ntraj,seed=seed,K=K,end_fs=end_fs,every_fs=every_fs,
         algorithm=algorithm,methods=list(methods),initial='bare S1 x vacuum (EL vacuum Wigner)',
         regularization=regularization,gaussian_max_step=gaussian_max_step,
-        tail_tolerance=tail_tolerance,
+        tail_tolerance=tail_tolerance,gaussian_kernel=gaussian_kernel,
         source_sha=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
         source_hash=hashlib.sha256(b''.join(p.read_bytes() for p in sorted(Path(__file__).parent.glob('*.py')))).hexdigest(),
         limitations=['Finite-Fock CT closure/reference requires nf convergence.',
@@ -163,7 +165,12 @@ def run_comparison(out,*,model='nonadiabatic',resonance='on',end_fs=1.,every_fs=
         start=time.perf_counter();rows=[];ys=[];error=None;maxraw=0.
         try:
             if name=='gaussian':
-                engine=GaussianPOL(c,Settings(perspective='pol',ntraj=ntraj,seed=seed,
+                if gaussian_kernel == 'optimized':
+                    from .fast import OptimizedGaussianPOL
+                    engine_class = OptimizedGaussianPOL
+                else:
+                    engine_class = GaussianPOL
+                engine=engine_class(c,Settings(perspective='pol',ntraj=ntraj,seed=seed,
                     initial='bare',algorithm=algorithm),K,regularization,tail_tolerance)
                 integ=DOP853(engine.rhs,0,engine.initial(),end_fs/AU_FS,
                     rtol=2e-6,atol=2e-8,max_step=gaussian_max_step)
@@ -227,6 +234,8 @@ def main():
     p.add_argument('--regularization',type=float,default=1e-4)
     p.add_argument('--gaussian-max-step',type=float,default=.5)
     p.add_argument('--tail-tolerance',type=float,default=1e-6)
+    p.add_argument('--gaussian-kernel', choices=['optimized','legacy'], default='optimized',
+                   help='Same equations; legacy keeps the original per-trajectory adapter. No physics changes.')
     p.add_argument('--methods',nargs='+',choices=['qd','el','pol','gaussian'],default=['qd','el','pol','gaussian'])
     p.add_argument('--algorithm',choices=['ctmqc','ehrenfest'],default='ctmqc')
     p.add_argument('--no-render',action='store_true')

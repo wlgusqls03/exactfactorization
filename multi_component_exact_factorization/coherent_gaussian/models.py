@@ -17,6 +17,25 @@ from multi_component_exact_factorization_cavity.core import frozen_potential, si
 from .core import overlap, gaussian
 
 
+def coherent_matrices(z, h, L, omega, S=None):
+    """Existing analytic H00/H10 for h + omega a^dagger a + L(a+a^dagger).
+
+    h includes the vacuum energy and any explicitly chosen energy shift.
+    Separating this algebra from model construction avoids rebuilding a
+    model/diagonalizing bare BO states on every trajectory and RHS call.
+    h and L MUST be reevaluated at the current nuclear R.
+    """
+    S = overlap(z) if S is None else S
+    eye = np.eye(len(h))[None, :, None, :]
+    left, right = z.conj()[:, None], z[None, :]
+    ordered = (h[None, :, None, :]+omega*(left*right)[:, None, :, None]*eye
+               +(left+right)[:, None, :, None]*L[None, :, None, :])
+    H00 = S[:, None, :, None]*ordered
+    H10 = S[:, None, :, None]*(right[:, None, :, None]*ordered
+        +omega*right[:, None, :, None]*eye+L[None, :, None, :])
+    return H00, H10
+
+
 class Pen:
     def __init__(self, model='nonadiabatic', resonance='on', g=.01, dse=False,
                  R=None, representation='bo', nquad=32, omega=None):
@@ -76,15 +95,7 @@ class Pen:
             h += .5*self.c.g**2*(self.mu@self.mu)
         h = U.T@h@U+np.eye(self.ne)*(self.c.omega/2-self.energy_shift)
         L = self.c.omega*self.c.g*self.sigma*(U.T@self.mu@U)
-        left, right = z.conj()[:, None], z[None, :]
-        ordered = (h[None, :, None, :]
-            +self.c.omega*(left*right)[:, None, :, None]*np.eye(self.ne)[None, :, None, :]
-            +(left+right)[:, None, :, None]*L[None, :, None, :])
-        H00 = S[:, None, :, None]*ordered
-        H10 = S[:, None, :, None]*(right[:, None, :, None]*ordered
-            +self.c.omega*right[:, None, :, None]*np.eye(self.ne)[None, :, None, :]
-            +L[None, :, None, :])
-        return H00, H10
+        return coherent_matrices(z, h, L, self.c.omega, S)
 
     def initial_physical(self, q):
         return gaussian(q, np.array([0j]), self.sigma)[0]*self.Ubo[:, 1][None]

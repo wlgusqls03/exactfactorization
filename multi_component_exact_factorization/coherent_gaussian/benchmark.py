@@ -22,7 +22,14 @@ def timing(fn,repeats):
                 repeats=repeats,median_cpu_seconds=float(np.median(cpu)))
 
 
-def benchmark(out,ntraj=16,nf=12,components=(1,2,4,8),repeats=12):
+def benchmark(out,ntraj=16,nf=12,components=(1,2,4,8),repeats=12,gaussian_kernel='optimized'):
+    if gaussian_kernel == 'optimized':
+        from .fast import OptimizedGaussianPOL
+        engine_class = OptimizedGaussianPOL
+    elif gaussian_kernel == 'legacy':
+        engine_class = GaussianPOL
+    else:
+        raise ValueError('Gaussian kernel must be optimized or legacy')
     c=paper_config('nonadiabatic','on',nf=nf,nr=64)
     rows=[]
     for perspective in ('el','pol'):
@@ -30,10 +37,10 @@ def benchmark(out,ntraj=16,nf=12,components=(1,2,4,8),repeats=12):
         s=e.initial();r=timing(lambda:e.evaluate(s,s['anchor']),repeats)
         rows.append(dict(method=perspective,ntraj=ntraj,nf=nf,**r))
     for K in components:
-        e=GaussianPOL(c,Settings(perspective='pol',ntraj=ntraj,initial='bare'),K)
+        e=engine_class(c,Settings(perspective='pol',ntraj=ntraj,initial='bare'),K)
         y=e.initial();r=timing(lambda:e.rhs(0,y),repeats)
         rows.append(dict(method='gaussian',K=K,ntraj=ntraj,nf=nf,
-            state_bytes=y.nbytes,**r))
+            state_bytes=y.nbytes,gaussian_kernel=gaussian_kernel,**r))
     result=dict(platform=platform.platform(),numpy=np.__version__,rows=rows,
         warning='Initial-state RHS microbenchmark, NOT a complete-trajectory speed comparison.')
     out=Path(out);out.parent.mkdir(parents=True,exist_ok=True)
@@ -94,6 +101,7 @@ def main():
     p.add_argument('--out',type=Path,required=True);p.add_argument('--ntraj',type=int,default=16)
     p.add_argument('--nf',type=int,default=12);p.add_argument('--components',type=int,nargs='+',default=[1,2,4,8])
     p.add_argument('--repeats',type=int,default=12)
+    p.add_argument('--gaussian-kernel',choices=['optimized','legacy'],default='optimized')
     a=p.parse_args();benchmark(**vars(a))
 
 

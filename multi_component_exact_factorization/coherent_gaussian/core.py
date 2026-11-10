@@ -53,6 +53,11 @@ def hermitian_inverse(A, rtol=1e-11, atol=1e-14):
     """Rank-revealing Hermitian pseudoinverse; never adds a hidden ridge."""
     A = (A+A.conj().T)/2
     e, U = eigh(A, check_finite=False)
+    return _inverse_from_eigenpairs(e, U, rtol, atol)
+
+
+def _inverse_from_eigenpairs(e, U, rtol, atol):
+    """Reuse one eigensolve for the rank audit and optional smooth filter."""
     threshold = max(atol, rtol*max(float(e[-1]), 0.))
     if e[0] < -max(1e-10, 1e-7*abs(e[-1])):
         raise FloatingPointError('Tangent metric is not positive semidefinite')
@@ -64,7 +69,7 @@ def hermitian_inverse(A, rtol=1e-11, atol=1e-14):
 
 
 def tangent_rate(state, H00, H10, *, rtol=1e-10, conserve=False,
-                 shape_regularization=1e-7, extra_rate=None):
+                 shape_regularization=1e-7, extra_rate=None, geometry=None):
     """Solve i M v = <B|H psi> using the coefficient/shape Schur complement.
 
     B_c=|k>|z_j>, B_z=sum_k d_kj |k>a^dagger|z_j>.
@@ -72,16 +77,26 @@ def tangent_rate(state, H00, H10, *, rtol=1e-10, conserve=False,
     <a^dagger z_i,k|H|z_j,l>. H00 uses the same [i,k,j,l] order.
     The complex tangent space makes action-TDVP and complex residual
     projection equivalent here; this is NOT the old real-amplitude metric.
+    geometry, when supplied, is (S,F,a^dagger F) evaluated at THIS state,
+    with the same metric expansion length as below. It is scratch data for
+    one RHS, never a cache carried across integrator stages or nuclear motion.
     """
     z, d = state.z, state.d
     K = len(z)
-    S = overlap(z)
     # An auxiliary analytic coherent-state Fock expansion is used ONLY for
     # a square-root factorization of the metric (never as propagated state).
     # Forming ss-cs^dagger S^-1 cs directly catastrophically cancels near
     # coalescing Gaussians. Residual vectors below give a PSD Schur metric.
     nmetric = int(np.ceil(max(abs(z))**2+14*np.sqrt(max(abs(z))**2+1)+40))
-    F = fock_coefficients(z, nmetric)
+    if geometry is None:
+        S = overlap(z)
+        F = fock_coefficients(z, nmetric)
+        T = np.zeros_like(F)
+        T[1:] = np.sqrt(np.arange(1,nmetric))[:,None]*F[:-1]
+    else:
+        S, F, T = geometry
+        if S.shape != (K,K) or F.shape != (nmetric,K) or T.shape != F.shape:
+            raise ValueError('Coherent geometry must match the current tangent metric')
     Uf, sf, Vh = svd(F, full_matrices=False, check_finite=False)
     keep = sf > max(1e-14, np.sqrt(rtol)*sf[0])
     pinvF = (Vh[keep].conj().T/sf[keep])@Uf[:,keep].conj().T
@@ -91,7 +106,8 @@ def tangent_rate(state, H00, H10, *, rtol=1e-10, conserve=False,
               fock_metric_tail=float(np.max(abs(np.diag(S)-np.sum(abs(F)**2,axis=0)))))
     bc = np.einsum('ikjl,lj->ki', H00, d)
     bs = np.einsum('ki,ikjl,lj->i', d.conj(), H10, d)
-    bc_physical, bs_physical = bc.copy(), bs.copy()
+    # extra_rate uses out-of-place addition below; these arrays are immutable.
+    bc_physical, bs_physical = bc, bs
     if extra_rate is not None:
         if conserve:
             raise ValueError('Do not freeze internal energy for a CTMQC/driven RHS')
@@ -101,19 +117,19 @@ def tangent_rate(state, H00, H10, *, rtol=1e-10, conserve=False,
         bs = bs+1j*extra_rate[1]
     # M_cs[k,i,j] = d[k,j] z_i* S[i,j].
     cs = d[:, None, :]*z.conj()[None, :, None]*S[None]
-    ss = (d.conj().T@d)*(1+z.conj()[:, None]*z[None, :])*S
-    T = np.zeros_like(F)
-    T[1:] = np.sqrt(np.arange(1,nmetric))[:,None]*F[:-1]
+    dd = d.conj().T@d
+    ss = dd*(1+z.conj()[:, None]*z[None, :])*S
     Lt = pinvF@T
     L = d[:,None,:]*Lt[None]
     u0 = -1j*(bc@Sinv.T)
     Tperp = T-F@Lt
-    schur = (d.conj().T@d)*(Tperp.conj().T@Tperp)
+    schur = dd*(Tperp.conj().T@Tperp)
     rhs = -1j*bs-np.einsum('kij,ki->j', cs.conj(), u0)
     # Absolute cutoff is relative to the original shape metric: cancellation
     # in a nearly zero Schur complement must not be amplified into motion.
     cutoff = max(1e-14, rtol*float(np.max(abs(np.diag(ss)))))
-    inv, za = hermitian_inverse(schur, rtol=rtol, atol=cutoff)
+    ev, U = eigh((schur+schur.conj().T)/2, check_finite=False)
+    inv, za = _inverse_from_eigenpairs(ev, U, rtol, cutoff)
     if shape_regularization < 0:
         raise ValueError('Shape regularization must be nonnegative')
     if shape_regularization:
@@ -122,7 +138,6 @@ def tangent_rate(state, H00, H10, *, rtol=1e-10, conserve=False,
         # Gaussians. The coefficient equation is unchanged. The resulting
         # physical generator remains Hermitian, so continuous norm/energy
         # conservation survives, but the exact TDVP minimum is modified.
-        ev, U = eigh((schur+schur.conj().T)/2, check_finite=False)
         tau = shape_regularization*max(1., float(np.max(abs(np.diag(ss)))))
         filt = ev/(ev*ev+tau*tau)
         inv = (U*filt)@U.conj().T
@@ -155,9 +170,10 @@ def tangent_rate(state, H00, H10, *, rtol=1e-10, conserve=False,
         correction_norm = float(np.sqrt(max(0.,
             np.einsum('ki,ij,kj', delta.conj(), S, delta).real)))
     ddot = u+d*np.real(z.conj()*zdot)[None]
+    final = rates(u) if conserve else raw
     audit = dict(norm=norm, energy=E, coefficient_metric=sa, shape_metric=za,
                  raw_norm_rate=float(raw[0]), raw_energy_rate=float(raw[1]),
-                 norm_rate=float(rates(u)[0]), energy_rate=float(rates(u)[1]),
+                 norm_rate=float(final[0]), energy_rate=float(final[1]),
                  constraint_correction_norm=correction_norm,
                  max_z_speed=float(max(abs(zdot))),
                  shape_equation_defect=float(np.linalg.norm(schur@zdot-rhs)))
