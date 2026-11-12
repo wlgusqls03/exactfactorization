@@ -160,8 +160,10 @@ class CachedPOLEngine(Engine):
 
 class OptimizedGaussianPOL(GaussianPOL):
     """Moving R/P + complex Gaussian state, same equations as GaussianPOL."""
-    def __init__(self, config, settings, K, regularization=1e-4, tail_tolerance=1e-7):
-        super().__init__(config, settings, K, regularization, tail_tolerance)
+    def __init__(self, config, settings, K, regularization=1e-4, tail_tolerance=1e-7,
+                 *, tangent_solver='schur', tikhonov=1e-4):
+        super().__init__(config, settings, K, regularization, tail_tolerance,
+                         tangent_solver=tangent_solver, tikhonov=tikhonov)
         self.engine = CachedPOLEngine(config, settings)
         # Preserve the existing Gaussian model(R) construction/preset exactly;
         # cache its PARAMETERS, not its R-dependent h or dipole matrices.
@@ -223,9 +225,12 @@ class OptimizedGaussianPOL(GaussianPOL):
                 state = State(z[i], d[i])
                 geometry = S[i], Fb[j, :nmetric[i]], Tb[j, :nmetric[i]]
                 rate, audit = tangent_rate(state, *coherent_matrices(z[i], h[i], L[i], c.omega, S[i]),
-                    extra_rate=(bc[j], bs[j]), shape_regularization=self.reg, geometry=geometry)
+                    extra_rate=(bc[j], bs[j]), shape_regularization=self.reg, geometry=geometry,
+                    tangent_solver=self.tangent_solver, tikhonov=self.tikhonov)
                 out[i, 2:2+3*self.K] = rate.packed()
                 self.max_norm_rate = max(self.max_norm_rate, abs(audit['norm_rate']))
+                self.max_constraint_residual = max(self.max_constraint_residual,
+                                                   audit.get('constraint_residual_max',0.))
         return out.ravel()
 
     def accept(self, integrator):

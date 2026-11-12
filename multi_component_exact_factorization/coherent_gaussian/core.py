@@ -69,7 +69,8 @@ def _inverse_from_eigenpairs(e, U, rtol, atol):
 
 
 def tangent_rate(state, H00, H10, *, rtol=1e-10, conserve=False,
-                 shape_regularization=1e-7, extra_rate=None, geometry=None):
+                 shape_regularization=1e-7, extra_rate=None, geometry=None,
+                 tangent_solver='schur', tikhonov=1e-4):
     """Solve i M v = <B|H psi> using the coefficient/shape Schur complement.
 
     B_c=|k>|z_j>, B_z=sum_k d_kj |k>a^dagger|z_j>.
@@ -81,6 +82,12 @@ def tangent_rate(state, H00, H10, *, rtol=1e-10, conserve=False,
     with the same metric expansion length as below. It is scratch data for
     one RHS, never a cache carried across integrator stages or nuclear motion.
     """
+    if tangent_solver == 'tikhonov':
+        from .regularized import full_tikhonov_rate
+        return full_tikhonov_rate(state, H00, H10, eta=tikhonov, rtol=rtol,
+            conserve=conserve, extra_rate=extra_rate, geometry=geometry)
+    if tangent_solver != 'schur':
+        raise ValueError('Tangent solver must be schur or tikhonov')
     z, d = state.z, state.d
     K = len(z)
     # An auxiliary analytic coherent-state Fock expansion is used ONLY for

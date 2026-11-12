@@ -16,11 +16,13 @@ from matplotlib.ticker import MaxNLocator
 from .core import State, evaluate
 from .models import Pen, RealPen, McefLocal
 from .experiment import Reference, oscillator_values
+from .cost import render_receipt
+import time
 from ..pen_perspectives_2026.model import AU_FS
 
 
 COLORS={'qd':'black','el':'#d95f02','pol':'#1b9e77','gaussian':'#6b46c1'}
-NAMES={'qd':'QD (finite Fock)','el':'EL CTMQC','pol':'POL CTMQC',
+NAMES={'qd':'QD (finite Fock)','el':'EL CTMQC (Wigner)','pol':'POL CTMQC',
        'gaussian':'Gaussian-projected POL'}
 
 
@@ -43,6 +45,7 @@ def model_from_config(c):
 
 
 def render_fixed(run, movies=False):
+    clock=time.perf_counter();timings={};files=[]
     run=Path(run);style()
     c=json.loads((run/'config.json').read_text())
     rows=json.loads((run/'metrics.json').read_text())
@@ -71,6 +74,7 @@ def render_fixed(run, movies=False):
     density,reference,current=np.array(density),np.array(reference),np.array(current)
     lim=1.12*max(density.max(),reference.max())
     am=max(.1,np.nanmax(abs(current)))
+    timings['prepare_seconds']=time.perf_counter()-clock
     fig,ax=plt.subplots(2,3,figsize=(18,10),layout='constrained')
     def draw(i):
         for z in ax.flat:z.clear()
@@ -106,15 +110,23 @@ def render_fixed(run, movies=False):
         x.set(title='(F) Conservation is not state accuracy',ylabel='Absolute diagnostic',xlabel='t (fs)');x.legend()
         for x in ax[1]:x.axvline(t[i],color='.4',ls=':');x.set_xlim(0,max(t[-1],.01))
         for x in ax[0]:x.xaxis.set_major_locator(MaxNLocator(6,integer=True))
+    clock=time.perf_counter()
     for i in sorted(set((0,len(t)//2,len(t)-1))):
-        draw(i);fig.savefig(out/f'conditional_{i:05d}.png')
-    draw(len(t)-1);fig.savefig(out/'conditional_summary.pdf')
+        path=out/f'conditional_{i:05d}.png'
+        draw(i);fig.savefig(path);files.append(path)
+    path=out/'conditional_summary.pdf'
+    draw(len(t)-1);fig.savefig(path);files.append(path)
+    timings['snapshots_seconds']=time.perf_counter()-clock
     if movies:
+        clock=time.perf_counter()
         if writers.is_available('ffmpeg'):
             with FFMpegWriter(fps=8,bitrate=2500).saving(fig,str(out/'conditional_dynamics.mp4'),100) as writer:
                 for i in range(len(t)):draw(i);writer.grab_frame()
+            files.append(out/'conditional_dynamics.mp4')
         else:(out/'movie_unavailable.txt').write_text('ffmpeg unavailable; PNG/PDF retained.\n')
+        timings['movie_seconds']=time.perf_counter()-clock
     plt.close(fig)
+    return render_receipt(out,timings,files,frames=len(t),movie_requested=movies)
 
 
 def render_comparison(root):
@@ -167,6 +179,8 @@ def render_convergence(runs,out):
             'energy_constraint','shape_regularization','nf_reference','end_fs')
     for run in sorted(map(Path,runs),key=lambda p:json.loads((p/'config.json').read_text())['K']):
         c=json.loads((run/'config.json').read_text());key={k:c[k] for k in fields}
+        key['tangent_solver']=c.get('tangent_solver','schur')
+        key['tikhonov']=c.get('tikhonov',1e-4) if key['tangent_solver']=='tikhonov' else None
         if anchor is None:anchor=key
         elif key!=anchor:raise ValueError('K comparison requires identical physics and numerical controls: '+str(run))
         rows=json.loads((run/'metrics.json').read_text());s=json.loads((run/'summary.json').read_text())
@@ -199,7 +213,10 @@ def main():
         render_convergence(a.runs,a.out);return
     c=json.loads((a.run/'config.json').read_text())
     if 'K' in c and 'representation' in c:render_fixed(a.run,a.movies)
-    else:render_comparison(a.run)
+    else:
+        render_comparison(a.run)
+        from .moving_render import render_moving
+        render_moving(a.run,movies=a.movies)
 
 
 if __name__=='__main__':main()

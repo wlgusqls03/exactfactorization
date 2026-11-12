@@ -5,6 +5,18 @@
 대체물이 아니라, full complex G를 Gaussian으로 제한하는 별도 prototype이다.
 기존 positive bridge density mixture 방식과 수학적으로 다른 방법이다.
 
+추가 옵션 (2026-11-12)
+---------------------
+
+``--tangent-solver tikhonov --tikhonov 1e-4`` 는 전체 coefficient/shape
+tangent 속도에 ridge regularization을 적용한다. 기존 ``schur`` 기본값은 유지한다.
+정지한 Hamiltonian의 ``--energy-constraint`` 와 함께 쓸 수 있으나, 움직이는
+CTMQC의 내부 에너지를 강제로 고정하지는 않는다. 상세 수식·한계·실행 명령은
+``TIKHONOV_GUIDE.rst``, 실제 검증 결과는 ``TIKHONOV_VALIDATION_20261112.rst`` 참조.
+``compare --movies`` 는 핵이 움직이는 Gaussian 상태의 PNG/PDF/MP4도 생성한다.
+전파/관측량/렌더링 비용은 별도 JSON으로 남긴다. 이 추가 옵션은 아래 과거
+검증 결과를 덮어쓰거나 기존 density-mixture 방법을 복구했다고 주장하지 않는다.
+
 현재 판단 (2026-11-10)
 ---------------------
 

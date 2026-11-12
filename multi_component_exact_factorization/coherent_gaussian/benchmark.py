@@ -6,6 +6,7 @@ eigensolver work, sampling error and Fock truncation must also be compared.
 import argparse
 import json
 import platform
+import os
 from pathlib import Path
 import time
 import numpy as np
@@ -22,7 +23,8 @@ def timing(fn,repeats):
                 repeats=repeats,median_cpu_seconds=float(np.median(cpu)))
 
 
-def benchmark(out,ntraj=16,nf=12,components=(1,2,4,8),repeats=12,gaussian_kernel='optimized'):
+def benchmark(out,ntraj=16,nf=12,components=(1,2,4,8),repeats=12,gaussian_kernel='optimized',
+              tangent_solvers=('schur',),tikhonov=1e-4):
     if gaussian_kernel == 'optimized':
         from .fast import OptimizedGaussianPOL
         engine_class = OptimizedGaussianPOL
@@ -37,12 +39,19 @@ def benchmark(out,ntraj=16,nf=12,components=(1,2,4,8),repeats=12,gaussian_kernel
         s=e.initial();r=timing(lambda:e.evaluate(s,s['anchor']),repeats)
         rows.append(dict(method=perspective,ntraj=ntraj,nf=nf,**r))
     for K in components:
-        e=engine_class(c,Settings(perspective='pol',ntraj=ntraj,initial='bare'),K)
-        y=e.initial();r=timing(lambda:e.rhs(0,y),repeats)
-        rows.append(dict(method='gaussian',K=K,ntraj=ntraj,nf=nf,
-            state_bytes=y.nbytes,gaussian_kernel=gaussian_kernel,**r))
+        for solver in tangent_solvers:
+            e=engine_class(c,Settings(perspective='pol',ntraj=ntraj,initial='bare'),K,
+                          tangent_solver=solver,tikhonov=tikhonov)
+            y=e.initial();r=timing(lambda:e.rhs(0,y),repeats)
+            rows.append(dict(method='gaussian',K=K,ntraj=ntraj,nf=nf,
+                state_bytes=y.nbytes,gaussian_kernel=gaussian_kernel,
+                tangent_solver=solver,tikhonov=tikhonov,**r))
+    el,pol=rows[0]['median_seconds'],rows[1]['median_seconds']
+    for row in rows:
+        row.update(rhs_ratio_to_el=row['median_seconds']/el,rhs_ratio_to_pol=row['median_seconds']/pol)
     result=dict(platform=platform.platform(),numpy=np.__version__,rows=rows,
-        warning='Initial-state RHS microbenchmark, NOT a complete-trajectory speed comparison.')
+        thread_environment={name:os.environ.get(name) for name in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS')},
+        warning='Initial-state RHS microbenchmark, NOT a complete-trajectory speed comparison. Native baselines are repository Python CTMQC, not author Fortran G-CTMQC; implementations and step controllers differ.')
     out=Path(out);out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result,indent=2))
     return result
@@ -78,6 +87,35 @@ def audit_comparison(root):
     return result
 
 
+def render_benchmark(result, out):
+    """Expose K scaling and implementation-specific EL/POL baselines explicitly."""
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    from .render import style
+    style()
+    fig, axes=plt.subplots(1,2,figsize=(14,6),layout='constrained')
+    gaussian=[r for r in result['rows'] if r['method']=='gaussian']
+    for solver in sorted(set(r['tangent_solver'] for r in gaussian)):
+        rows=sorted((r for r in gaussian if r['tangent_solver']==solver),key=lambda r:r['K'])
+        K=[r['K'] for r in rows]
+        axes[0].plot(K,[1e3*r['median_seconds'] for r in rows],'o-',label=solver)
+        axes[1].plot(K,[r['rhs_ratio_to_el'] for r in rows],'o-',label=solver)
+    for r in result['rows']:
+        if r['method'] in ('el','pol'):
+            axes[0].axhline(1e3*r['median_seconds'],ls='--',label=r['method'].upper()+' Python RHS')
+    axes[1].axhline(1,ls=':',color='.5')
+    axes[0].set(xlabel='Gaussian count K',ylabel='RHS wall time (ms)',title='(A) Initial-state median cost')
+    axes[1].set(xlabel='Gaussian count K',ylabel='RHS cost / EL RHS cost',title='(B) Cost relative to classical-photon EL')
+    for ax in axes:ax.legend()
+    row=result['rows'][0]
+    fig.suptitle(f'Cost audit: Ntraj={row["ntraj"]}, Fock={row["nf"]} | initial RHS only\n'
+                 'Different implementations and integrators: not a full-run speedup claim',fontsize=16)
+    out=Path(out)
+    for extension in ('.png','.pdf'):fig.savefig(out.with_suffix(extension))
+    plt.close(fig)
+
+
 def audit_fixed(root):
     """Label limits in earlier exploratory runs, without rewriting their data."""
     root=Path(root);rows=json.loads((root/'metrics.json').read_text());reasons=[]
@@ -102,7 +140,11 @@ def main():
     p.add_argument('--nf',type=int,default=12);p.add_argument('--components',type=int,nargs='+',default=[1,2,4,8])
     p.add_argument('--repeats',type=int,default=12)
     p.add_argument('--gaussian-kernel',choices=['optimized','legacy'],default='optimized')
-    a=p.parse_args();benchmark(**vars(a))
+    p.add_argument('--tangent-solvers',choices=['schur','tikhonov'],nargs='+',default=['schur'])
+    p.add_argument('--tikhonov',type=float,default=1e-4)
+    p.add_argument('--plot',action='store_true')
+    a=p.parse_args();kw=vars(a).copy();kw.pop('plot');result=benchmark(**kw)
+    if a.plot:render_benchmark(result,a.out)
 
 
 if __name__=='__main__':main()
