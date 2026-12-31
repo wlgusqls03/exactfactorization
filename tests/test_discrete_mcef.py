@@ -89,6 +89,30 @@ class DiscreteMCEFTests(unittest.TestCase):
             5.0e-13,
         )
 
+    def test_density_gauge_real_factors_preserve_complex_transports(self):
+        model, basis, c, lam, chi = _problem(9281)
+        y = reconstruct_coefficient_wavefunction(c, lam, chi)
+        # Use the GPU validator's positive-density chart, including an empty site.
+        y[:, 0, 1] = 0
+        rho = np.sum(np.abs(y)**2, axis=0)
+        F = np.sqrt(rho)
+        chi = np.sqrt(np.sum(rho, axis=0)*model.dq)
+        lam = F/chi[None, :]
+        c = np.divide(y, F[None], out=np.zeros_like(y), where=F[None] > 0)
+        expected = discrete_born_huang_rhs(
+            c, lam.astype(complex), chi.astype(complex), model, basis,
+        )
+        actual = discrete_born_huang_rhs(c, lam, chi, model, basis)
+        for key in ("sphi_q1", "sgamma_R1"):
+            self.assertGreater(np.max(np.abs(actual.fields[key].imag)), 1.e-3)
+        for key in ("epsilon_1", "epsilon_2"):
+            np.testing.assert_allclose(actual.fields[key], expected.fields[key],
+                                       rtol=0, atol=2.e-13)
+        for key in ("dc", "dlam", "dchi"):
+            np.testing.assert_allclose(getattr(actual, key), getattr(expected, key),
+                                       rtol=2.e-13, atol=2.e-13)
+        self.assertLess(actual.diagnostics["relative_unexplained_residual"], 2.e-13)
+
     def test_unmasked_factor_rhs_recombines_to_discrete_tdse(self):
         model, basis, c, lam, chi = _problem()
         result = discrete_born_huang_rhs(c, lam, chi, model, basis)

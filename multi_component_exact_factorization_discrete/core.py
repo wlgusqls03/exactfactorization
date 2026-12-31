@@ -203,6 +203,13 @@ def discrete_born_huang_rhs(
     if c.ndim != 3 or lam.shape != c.shape[1:] or chi.shape != (c.shape[2],):
         raise ValueError("expected C(NBO,nq,nR), Lambda(nq,nR), chi(nR)")
 
+    # Even for real positive Lambda and chi, the q/R overlap contributions
+    # are complex. Use a common working dtype before any in-place accumulation.
+    dtype = np.result_type(c, lam, chi, np.complex64)
+    c = c.astype(dtype, copy=False)
+    lam = lam.astype(dtype, copy=False)
+    chi = chi.astype(dtype, copy=False)
+
     norm_c = np.sum(np.abs(c)**2, axis=0)
     norm_c_safe = np.maximum(norm_c, 1.0e-300)
     norm_lam = np.sum(np.abs(lam)**2, axis=0)*model.dq
