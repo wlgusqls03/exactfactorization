@@ -1,5 +1,76 @@
 # Discrete MCEF CUDA solver
 
+## Bridge 질량 비교 (loki, 20260916 full-grid TDSE 기준)
+
+기준은 `results/20260916/erf_fullgrid_BOcurvature_compact_qR_analysisBO2_100fs`의
+`propagation.log`와 NPZ의 `args`다. 원본 없이도 아래 두 계산을 실행할 수 있다.
+양성자 기준은 다시 돌릴 필요가 없다. 기존의 `proton_mass`, `proton_density`
+이름은 모든 경우에 양전하 bridge **q**를 뜻한다. 실제 입자의 소멸·붕괴 등을
+추가하는 모델이 아니라 동일한 1D 퍼텐셜 안에서 질량만 바꾸는 비교다.
+
+| case | m_q / m_e | 초기 밀도 표준편차 (a0) | pilot dt, dt/2 (a.u.) | pilot 시간 (fs) |
+|---|---:|---:|---|---:|
+| proton | 1836 (기존값) | 0.320842 | 0.025, 0.0125 | 0.24189 |
+| muon (μ+) | [206.7682827](https://physics.nist.gov/cuu/pdf/all.pdf#page=3) | 0.553845 | 0.025, 0.0125 | 0.24189 |
+| positron (e+) | 1 | 2.100193 | 0.0005, 0.00025 | 0.00968 |
+
+초기 전자 BO index 1, q0=-4, R0=9.5, 두 초기 운동량 0, M_R=12000,
+heavy trap 0.03(R-9.5)², 격자 359×750×350, erf 범위는 동일하다.
+초기화용 k_q=0.01285를 유지하므로 σ_q=(4 m_q k_q)^(-1/4)가 바뀐다.
+이 k_q는 시간 전파 퍼텐셜에 추가하는 스프링이 아니다.
+시간 간격·저장 주기는 수치 설정이다. BO 2개는 초기화·저장 분석용이며
+전파는 full Ψ(x,q,R)이다. 전자 BO 캐시는 같은 격자와 퍼텐셜이면 재사용한다.
+
+저장소 루트, MCEF 환경에서 할당받은 GPU 하나만 사용한다. 예시는 물리 GPU 0.
+스케줄러가 이미 CUDA_VISIBLE_DEVICES를 지정했다면 해당 export는 생략한다.
+기존 검증이 PASS일 때만 다음 단계로 진행한다.
+
+```bash
+nvidia-smi
+df -h .
+export CUDA_VISIBLE_DEVICES=0
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+scan=multi_component_exact_factorization_discrete_gpu.bridge_mass_scan
+mass_out=results/20261231/bridge_mass_v1
+python -m multi_component_exact_factorization_discrete_gpu.validate --device 0
+python -m "$scan" pilot --case muon --out "$mass_out"
+python -m "$scan" pilot --case positron --out "$mass_out"
+```
+
+두 pilot은 순차 실행한다. 각각 같은 5개 시각을 두 dt로 계산하고 자동으로
+positive-gauge EF 필드를 생성한다. `--dry-run`은 CUDA나 파일 생성 없이 명령과
+여유 공간 추정치를 보여준다. 기존 폴더가 있으면 중단한다. 재시도 시 v2 등 새 이름을 쓴다.
+각 `<case>/pilot/diagnostics.json`에서 max_dE_Ha, max_q_edge5, max_R_edge5,
+max_left (q < -9.5 확률), max_BO_loss, max_factorization_residual을 비교한다.
+max_TV_q, max_TV_R은 두 시간 간격의 전체 TDSE 주변분포 간 총변동거리
+(½∑|ΔP|)의 시각별 최댓값이다. norm만으로 수렴을 판정하지 않는다.
+
+양뮤온의 pilot 결과를 검토한 뒤, 예를 들어 20 fs를 새로 전파하려면:
+
+```bash
+python -m "$scan" run --case muon --end-fs 20 --out "$mass_out"
+```
+
+각 `<case>/{pilot,run}/{base,half_dt}/`에 `propagation.log`,
+`multi_component_discrete_tdse_gpu.npz`, `tdse_exact_factorization_fields.npz`가
+저장된다. run은 처음부터 선택한 dt 하나만 실행한다(기본 base, `--half-dt`로 변경).
+BO 누락이 크면 새 out에서 `--bo-states 4` 등으로 비교한다. 기존 NPZ만으로
+추가 채널을 복원할 수 없다. 필요하면 완료한 폴더에 아래처럼 별도 렌더링한다.
+
+```bash
+python -m multi_component_exact_factorization.render_final_visualizations \
+  "$mass_out/muon/run/base" --only joint vector current curvature \
+  --format mp4 --max-frames 208 --snapshot-count 6
+```
+
+**양전자는 유한 격자 진단용이다.** 기존 Gaussian에서 이미 q < −9.5 확률은
+약 0.00435이다. 밀도가 0이 아닌 위치에 bare 1/|q+9.5|가 있어 연속체에서
+이 초기 상태의 반발 에너지 적분은 로그 발산한다. 초기 left_repulsion_Ha는
+같은 셀 경계의 750/1500/3000점 중점 구적값이다(전파 격자는 그대로 750점).
+주기 경계와 격자 의존성을 반드시 구분한다. 양전자 run에는 별도
+`--allow-pole-overlap`이 필요하다. 이 옵션은 경고 확인일 뿐 문제를 제거하지
+않는다. 퍼텐셜 완화, 초기 파동함수 절단, 격자 변경 등은 자동 적용하지 않는다.
+
 ## Direct-wavefunction geometry at saved TDSE frames
 
 Both `bo_rk4` and `spectral_split` now default to computing direct-derivative
